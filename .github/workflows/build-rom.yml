@@ -1,0 +1,55 @@
+name: Build UN1CA b2q
+
+on:
+  workflow_dispatch:
+    inputs:
+      fs_type:
+        description: 'Tipe Filesystem (erofs atau ext4)'
+        required: true
+        default: 'erofs'
+        type: choice
+        options:
+          - erofs
+          - ext4
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Free Disk Space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          lfs: true
+
+      - name: Install Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git git-lfs build-essential clang lld llvm \
+            cmake ninja-build pkg-config golang-go openjdk-21-jdk-headless \
+            python3 python3-venv python3-pip python3-cryptography p7zip-full \
+            bc brotli cpio curl webp ffmpeg file attr lz4 zstd zip unzip \
+            xxd rsync perl secilc protobuf-compiler
+
+      - name: Build UN1CA ROM for b2q
+        run: |
+          source buildenv.sh b2q
+          unica make_rom -z --fs-type ${{ inputs.fs_type }}
+
+      - name: Upload ROM Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: UN1CA-b2q-ROM
+          path: out/*.zip
+          retention-days: 5
