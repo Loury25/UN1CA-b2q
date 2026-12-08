@@ -83,15 +83,10 @@ jobs:
           import re
           import sys
 
-          done_flag = "/tmp/.smalifix_done"
-          if os.path.exists(done_flag):
+          if len(sys.argv) < 2 or not os.path.isdir(sys.argv[1]):
               sys.exit(0)
 
-          target_dirs = [
-              "out/target/b2q/apktool/system/priv-app/SecSettings/SecSettings.apk",
-              "out/target/b2q/apktool/system/framework/services.jar",
-          ]
-
+          root_dir = sys.argv[1]
           label_def_re = re.compile(r'^(\s*)(:[A-Za-z0-9_$-]+)\s*$')
           any_unica_re = re.compile(r'(:[A-Za-z0-9_$-]+?)_unica\d+(?![A-Za-z0-9_$-])')
 
@@ -158,55 +153,70 @@ jobs:
 
               return verified_result, True
 
-          for root_dir in target_dirs:
-              if not os.path.isdir(root_dir):
-                  continue
-              for dirpath, _, filenames in os.walk(root_dir):
-                  for fname in filenames:
-                      if not fname.endswith(".smali"):
-                          continue
-                      fpath = os.path.join(dirpath, fname)
-                      with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
-                          lines = f.readlines()
+          for dirpath, _, filenames in os.walk(root_dir):
+              for fname in filenames:
+                  if not fname.endswith(".smali"):
+                      continue
+                  fpath = os.path.join(dirpath, fname)
+                  with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                      lines = f.readlines()
 
-                      out_lines = []
-                      in_method = False
-                      method_lines = []
-                      file_changed = False
+                  out_lines = []
+                  in_method = False
+                  method_lines = []
+                  file_changed = False
 
-                      for line in lines:
-                          stripped = line.lstrip()
-                          if stripped.startswith(".method "):
-                              in_method = True
-                              method_lines = [line]
-                          elif stripped.startswith(".end method") and in_method:
-                              method_lines.append(line)
-                              fixed_m, was_changed = fix_method(method_lines)
-                              if was_changed:
-                                  file_changed = True
-                              out_lines.extend(fixed_m)
-                              in_method = False
-                              method_lines = []
-                          elif in_method:
-                              method_lines.append(line)
-                          else:
-                              out_lines.append(line)
+                  for line in lines:
+                      stripped = line.lstrip()
+                      if stripped.startswith(".method "):
+                          in_method = True
+                          method_lines = [line]
+                      elif stripped.startswith(".end method") and in_method:
+                          method_lines.append(line)
+                          fixed_m, was_changed = fix_method(method_lines)
+                          if was_changed:
+                              file_changed = True
+                          out_lines.extend(fixed_m)
+                          in_method = False
+                          method_lines = []
+                      elif in_method:
+                          method_lines.append(line)
+                      else:
+                          out_lines.append(line)
 
-                      if method_lines:
-                          out_lines.extend(method_lines)
+                  if method_lines:
+                      out_lines.extend(method_lines)
 
-                      if file_changed:
-                          print(f"[SmaliFix] Fixed duplicate labels in: {fpath}")
-                          tmp_path = fpath + ".tmp"
-                          with open(tmp_path, "w", encoding="utf-8") as f:
-                              f.writelines(out_lines)
-                          os.replace(tmp_path, fpath)
-
-          with open(done_flag, "w") as f:
-              f.write("done")
+                  if file_changed:
+                      print(f"[SmaliFix] Fixed duplicate labels in: {fpath}")
+                      tmp_path = fpath + ".tmp"
+                      with open(tmp_path, "w", encoding="utf-8") as f:
+                          f.writelines(out_lines)
+                      os.replace(tmp_path, fpath)
           EOF
           python3 -m py_compile /tmp/fix_smali_labels.py
-          sed -i -E 's|(apktool -JXmx[^ ]+ b )|flock /tmp/smalifix.lock python3 /tmp/fix_smali_labels.py \&\& \1|g' scripts/apktool.sh
+
+          sudo tee /usr/local/bin/apktool > /dev/null << 'EOF'
+          #!/usr/bin/env bash
+          IS_BUILD=0
+          TARGET_DIR=""
+          for arg in "$@"; do
+            if [ "$arg" = "b" ] || [ "$arg" = "build" ]; then
+              IS_BUILD=1
+            fi
+            if [ -d "$arg" ] && [ -f "$arg/apktool.yml" ]; then
+              TARGET_DIR="$arg"
+            fi
+          done
+
+          if [ "$IS_BUILD" -eq 1 ] && [ -n "$TARGET_DIR" ]; then
+            python3 /tmp/fix_smali_labels.py "$TARGET_DIR"
+          fi
+
+          REAL_APKTOOL="${TOOLS_DIR:-/home/runner/work/UN1CA-b2q/UN1CA-b2q/out/tools}/bin/apktool"
+          exec "$REAL_APKTOOL" "$@"
+          EOF
+          sudo chmod +x /usr/local/bin/apktool
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
