@@ -71,14 +71,29 @@ jobs:
           sed -e "/Automatically/d" -e "s/\"//g" "$OUT_DIR/config.sh" >> "$GITHUB_ENV"
           echo "$TOOLS_DIR/bin" >> "$GITHUB_PATH"
 
+      - name: Cache build tools
+        id: cache-tools
+        uses: actions/cache@v4
+        with:
+          path: out/tools
+          key: unica-tools-${{ hashFiles('scripts/build_dependencies.sh', 'unica/**') }}
+
       - name: Build dependencies
+        if: steps.cache-tools.outputs.cache-hit != 'true'
         run: ./scripts/build_dependencies.sh
+
+      - name: Verify SM-F711B IMEI before download
+        run: |
+          MODEL=$(echo "$TARGET_FIRMWARE" | cut -d'/' -f1)
+          CSC=$(echo "$TARGET_FIRMWARE" | cut -d'/' -f2)
+          IMEI=$(echo "$TARGET_FIRMWARE" | cut -d'/' -f3)
+          "$TOOLS_DIR/venv/bin/samloader" -m "$MODEL" -r "$CSC" -i "$IMEI" checkupdate
 
       - name: Download stock firmwares
         uses: nick-fields/retry@v4
         with:
-          timeout_minutes: 60
-          max_attempts: 3
+          timeout_minutes: 45
+          max_attempts: 2
           retry_on: error
           command: ./scripts/download_fw.sh
 
