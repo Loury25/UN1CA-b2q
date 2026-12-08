@@ -55,6 +55,8 @@ jobs:
           java-version: '17'
 
       - name: Generate build config
+        env:
+          B2Q_TARGET_FIRMWARE: ${{ secrets.B2Q_TARGET_FIRMWARE }}
         run: |
           source ./buildenv.sh b2q
           {
@@ -82,14 +84,9 @@ jobs:
         if: steps.cache-tools.outputs.cache-hit != 'true'
         run: ./scripts/build_dependencies.sh
 
-      - name: Verify SM-F711B IMEI before download
-        run: |
-          MODEL=$(echo "$TARGET_FIRMWARE" | cut -d'/' -f1)
-          CSC=$(echo "$TARGET_FIRMWARE" | cut -d'/' -f2)
-          IMEI=$(echo "$TARGET_FIRMWARE" | cut -d'/' -f3)
-          "$TOOLS_DIR/venv/bin/samloader" -m "$MODEL" -r "$CSC" -i "$IMEI" checkupdate
-
       - name: Download stock firmwares
+        env:
+          B2Q_TARGET_FIRMWARE: ${{ secrets.B2Q_TARGET_FIRMWARE }}
         uses: nick-fields/retry@v4
         with:
           timeout_minutes: 45
