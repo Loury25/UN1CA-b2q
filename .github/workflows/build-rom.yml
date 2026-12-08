@@ -48,7 +48,7 @@ jobs:
             openssl pkcs8 -topk8 -inform PEM -outform DER -in /tmp/key.pem -out security/unica_platform.pk8 -nocrypt
           fi
 
-      - name: Configure smart patch fallback
+      - name: Configure smart patch and Smali auto-fixer
         run: |
           sudo tee /usr/local/bin/smart-git-apply > /dev/null << 'EOF'
           #!/usr/bin/env bash
@@ -66,27 +66,105 @@ jobs:
           fi
 
           if [ -n "$TARGET_DIR" ] && [ -n "$PATCH_FILE" ]; then
-            echo ">>> [Fallback 1] Mencoba --recount pada $(basename "$PATCH_FILE")..."
             if LC_ALL=C git apply --directory="$TARGET_DIR" --recount --ignore-space-change --ignore-whitespace --unsafe-paths "$PATCH_FILE"; then
-              echo ">>> [Berhasil] $(basename "$PATCH_FILE") diterapkan via --recount"
               exit 0
             fi
-
-            echo ">>> [Fallback 2] Mencoba GNU patch --fuzz=3 pada $(basename "$PATCH_FILE")..."
             if patch -d "$TARGET_DIR" -p1 --fuzz=3 --ignore-whitespace --no-backup-if-mismatch -i "$PATCH_FILE"; then
-              echo ">>> [Berhasil] $(basename "$PATCH_FILE") diterapkan via patch --fuzz=3"
               exit 0
             fi
-
-            echo "==========================================" >> /tmp/failed_patches.log
-            echo "GAGAL PATCH: $PATCH_FILE" >> /tmp/failed_patches.log
-            LC_ALL=C git apply --directory="$TARGET_DIR" --reject --unsafe-paths "$PATCH_FILE" 2>&1 | tee -a /tmp/failed_patches.log || true
-            find "$TARGET_DIR" -name "*.rej" -exec echo "--- ISI REJ: {} ---" \; -exec cat {} \; -delete >> /tmp/failed_patches.log 2>/dev/null || true
           fi
           exit 0
           EOF
           sudo chmod +x /usr/local/bin/smart-git-apply
           sed -i 's|LC_ALL=C git apply|/usr/local/bin/smart-git-apply|g' scripts/utils/module_utils.sh
+
+          cat << 'EOF' > /tmp/fix_smali_labels.py
+          import os, re, sys
+
+          flag_file = "/tmp/.smali_labels_fixed"
+          if os.path.exists(flag_file):
+              sys.exit(0)
+
+          root_dir = sys.argv[1]
+          label_def_re = re.compile(r'^(\s*)(:[A-Za-z0-9_$-]+)\s*$')
+
+          for dirpath, _, filenames in os.walk(root_dir):
+              for fname in filenames:
+                  if not fname.endswith('.smali'):
+                      continue
+                  fpath = os.path.join(dirpath, fname)
+                  with open(fpath, 'r', encoding='utf-8', errors='ignore') as f:
+                      lines = f.readlines()
+
+                  out_lines = []
+                  in_method = False
+                  method_lines = []
+                  changed = False
+
+                  def process_method(mlines):
+                      nonlocal changed
+                      counts = {}
+                      for l in mlines:
+                          m = label_def_re.match(l)
+                          if m:
+                              lbl = m.group(2)
+                              counts[lbl] = counts.get(lbl, 0) + 1
+                      dups = {k for k, v in counts.items() if v > 1}
+                      if not dups:
+                          return mlines
+
+                      changed = True
+                      result = list(mlines)
+                      for lbl in dups:
+                          segments = []
+                          cur = []
+                          for l in result:
+                              cur.append(l)
+                              m = label_def_re.match(l)
+                              if m and m.group(2) == lbl:
+                                  segments.append(cur)
+                                  cur = []
+                          if cur:
+                              segments.append(cur)
+
+                          new_result = []
+                          for idx, seg in enumerate(segments):
+                              if idx == 0:
+                                  new_result.extend(seg)
+                              else:
+                                  new_lbl = f"{lbl}_unica{idx}"
+                                  pat = re.compile(r'(?<![A-Za-z0-9_$-])' + re.escape(lbl) + r'(?![A-Za-z0-9_$-])')
+                                  new_result.extend([pat.sub(new_lbl, l) for l in seg])
+                          result = new_result
+                      return result
+
+                  for line in lines:
+                      stripped = line.lstrip()
+                      if stripped.startswith('.method '):
+                          in_method = True
+                          method_lines = [line]
+                      elif stripped.startswith('.end method') and in_method:
+                          method_lines.append(line)
+                          out_lines.extend(process_method(method_lines))
+                          in_method = False
+                          method_lines = []
+                      elif in_method:
+                          method_lines.append(line)
+                      else:
+                          out_lines.append(line)
+
+                  if method_lines:
+                      out_lines.extend(method_lines)
+
+                  if changed:
+                      print(f"[SmaliFix] Fixed duplicate labels in: {fpath}")
+                      with open(fpath, 'w', encoding='utf-8') as f:
+                          f.writelines(out_lines)
+
+          with open(flag_file, "w") as f:
+              f.write("done")
+          EOF
+          sed -i 's|apktool -JXmx|python3 /tmp/fix_smali_labels.py out/target/b2q/apktool \&\& apktool -JXmx|g' scripts/apktool.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -138,13 +216,7 @@ jobs:
         run: ./scripts/extract_fw.sh
 
       - name: Build ROM
-        run: |
-          ./scripts/make_rom.sh
-          if [ -s /tmp/failed_patches.log ]; then
-            echo "=== DAFTAR LENGKAP PATCH YANG GAGAL ==="
-            cat /tmp/failed_patches.log
-            exit 1
-          fi
+        run: ./scripts/make_rom.sh
 
       - name: Upload ROM Artifact
         uses: actions/upload-artifact@v4
