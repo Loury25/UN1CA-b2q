@@ -88,6 +88,7 @@ jobs:
               sys.exit(0)
 
           label_def_re = re.compile(r'^(\s*)(:[A-Za-z0-9_$-]+)\s*$')
+          any_unica_re = re.compile(r'(:[A-Za-z0-9_$-]+?)_unica\d+(?![A-Za-z0-9_$-])')
 
           def fix_method(mlines):
               counts = {}
@@ -102,6 +103,7 @@ jobs:
 
               result = list(mlines)
               for lbl in dups:
+                  k = counts[lbl]
                   segments = []
                   cur = []
                   for line in result:
@@ -110,20 +112,46 @@ jobs:
                       if m and m.group(2) == lbl:
                           segments.append(cur)
                           cur = []
-                  if cur:
-                      segments.append(cur)
+                  segments.append(cur)
 
-                  new_result = []
                   pat = re.compile(r'(?<![A-Za-z0-9_$-])' + re.escape(lbl) + r'(?![A-Za-z0-9_$-])')
+                  new_result = []
+                  in_switch_data = False
                   for idx, seg in enumerate(segments):
-                      if idx == 0:
-                          new_result.extend(seg)
-                      else:
-                          new_lbl = f"{lbl}_unica{idx}"
-                          for seg_line in seg:
-                              new_result.append(pat.sub(new_lbl, seg_line))
+                      clamped = min(idx, k - 1)
+                      target_lbl = lbl if clamped == 0 else f"{lbl}_unica{clamped}"
+                      for seg_line in seg:
+                          s = seg_line.lstrip()
+                          if s.startswith(('.packed-switch', '.sparse-switch')):
+                              in_switch_data = True
+                          elif s.startswith(('.end packed-switch', '.end sparse-switch')):
+                              in_switch_data = False
+
+                          if in_switch_data:
+                              new_result.append(seg_line)
+                          elif target_lbl != lbl:
+                              new_result.append(pat.sub(target_lbl, seg_line))
+                          else:
+                              new_result.append(seg_line)
                   result = new_result
-              return result, True
+
+              defined = set()
+              for line in result:
+                  m = label_def_re.match(line)
+                  if m:
+                      defined.add(m.group(2))
+
+              verified_result = []
+              for line in result:
+                  if '_unica' in line and not label_def_re.match(line):
+                      def repl(match):
+                          full_lbl = match.group(0)
+                          base_lbl = match.group(1)
+                          return full_lbl if full_lbl in defined else base_lbl
+                      line = any_unica_re.sub(repl, line)
+                  verified_result.append(line)
+
+              return verified_result, True
 
           for dirpath, _, filenames in os.walk(root_dir):
               for fname in filenames:
