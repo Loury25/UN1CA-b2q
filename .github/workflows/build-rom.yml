@@ -220,16 +220,24 @@ jobs:
           sed -e "/Automatically/d" -e "s/\"//g" "$OUT_DIR/config.sh" >> "$GITHUB_ENV"
           echo "$TOOLS_DIR/bin" >> "$GITHUB_PATH"
 
-      - name: Cache build tools
+      - name: Cache Gradle and build tools
         id: cache-tools
         uses: actions/cache@v4
         with:
-          path: out/tools
+          path: |
+            out/tools
+            ~/.gradle/caches
+            ~/.gradle/wrapper
           key: unica-tools-${{ hashFiles('scripts/build_dependencies.sh', 'unica/**') }}
 
       - name: Build dependencies
         if: steps.cache-tools.outputs.cache-hit != 'true'
-        run: ./scripts/build_dependencies.sh
+        uses: nick-fields/retry@v4
+        with:
+          timeout_minutes: 20
+          max_attempts: 3
+          retry_on: error
+          command: ./scripts/build_dependencies.sh
 
       - name: Download stock firmwares
         env:
