@@ -79,73 +79,76 @@ jobs:
           sed -i 's|LC_ALL=C git apply|/usr/local/bin/smart-git-apply|g' scripts/utils/module_utils.sh
 
           cat << 'EOF' > /tmp/fix_smali_labels.py
-          import os, re, sys
+          import os
+          import re
+          import sys
 
-          flag_file = "/tmp/.smali_labels_fixed"
-          if os.path.exists(flag_file):
+          root_dir = sys.argv[1] if len(sys.argv) > 1 else "out/target/b2q/apktool"
+          if not os.path.isdir(root_dir):
               sys.exit(0)
 
-          root_dir = sys.argv[1]
           label_def_re = re.compile(r'^(\s*)(:[A-Za-z0-9_$-]+)\s*$')
+
+          def fix_method(mlines):
+              counts = {}
+              for line in mlines:
+                  m = label_def_re.match(line)
+                  if m:
+                      lbl = m.group(2)
+                      counts[lbl] = counts.get(lbl, 0) + 1
+              dups = [k for k, v in counts.items() if v > 1]
+              if not dups:
+                  return mlines, False
+
+              result = list(mlines)
+              for lbl in dups:
+                  segments = []
+                  cur = []
+                  for line in result:
+                      cur.append(line)
+                      m = label_def_re.match(line)
+                      if m and m.group(2) == lbl:
+                          segments.append(cur)
+                          cur = []
+                  if cur:
+                      segments.append(cur)
+
+                  new_result = []
+                  pat = re.compile(r'(?<![A-Za-z0-9_$-])' + re.escape(lbl) + r'(?![A-Za-z0-9_$-])')
+                  for idx, seg in enumerate(segments):
+                      if idx == 0:
+                          new_result.extend(seg)
+                      else:
+                          new_lbl = f"{lbl}_unica{idx}"
+                          for seg_line in seg:
+                              new_result.append(pat.sub(new_lbl, seg_line))
+                  result = new_result
+              return result, True
 
           for dirpath, _, filenames in os.walk(root_dir):
               for fname in filenames:
-                  if not fname.endswith('.smali'):
+                  if not fname.endswith(".smali"):
                       continue
                   fpath = os.path.join(dirpath, fname)
-                  with open(fpath, 'r', encoding='utf-8', errors='ignore') as f:
+                  with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
                       lines = f.readlines()
 
                   out_lines = []
                   in_method = False
                   method_lines = []
-                  changed = False
-
-                  def process_method(mlines):
-                      nonlocal changed
-                      counts = {}
-                      for l in mlines:
-                          m = label_def_re.match(l)
-                          if m:
-                              lbl = m.group(2)
-                              counts[lbl] = counts.get(lbl, 0) + 1
-                      dups = {k for k, v in counts.items() if v > 1}
-                      if not dups:
-                          return mlines
-
-                      changed = True
-                      result = list(mlines)
-                      for lbl in dups:
-                          segments = []
-                          cur = []
-                          for l in result:
-                              cur.append(l)
-                              m = label_def_re.match(l)
-                              if m and m.group(2) == lbl:
-                                  segments.append(cur)
-                                  cur = []
-                          if cur:
-                              segments.append(cur)
-
-                          new_result = []
-                          for idx, seg in enumerate(segments):
-                              if idx == 0:
-                                  new_result.extend(seg)
-                              else:
-                                  new_lbl = f"{lbl}_unica{idx}"
-                                  pat = re.compile(r'(?<![A-Za-z0-9_$-])' + re.escape(lbl) + r'(?![A-Za-z0-9_$-])')
-                                  new_result.extend([pat.sub(new_lbl, l) for l in seg])
-                          result = new_result
-                      return result
+                  file_changed = False
 
                   for line in lines:
                       stripped = line.lstrip()
-                      if stripped.startswith('.method '):
+                      if stripped.startswith(".method "):
                           in_method = True
                           method_lines = [line]
-                      elif stripped.startswith('.end method') and in_method:
+                      elif stripped.startswith(".end method") and in_method:
                           method_lines.append(line)
-                          out_lines.extend(process_method(method_lines))
+                          fixed_m, was_changed = fix_method(method_lines)
+                          if was_changed:
+                              file_changed = True
+                          out_lines.extend(fixed_m)
                           in_method = False
                           method_lines = []
                       elif in_method:
@@ -156,15 +159,13 @@ jobs:
                   if method_lines:
                       out_lines.extend(method_lines)
 
-                  if changed:
+                  if file_changed:
                       print(f"[SmaliFix] Fixed duplicate labels in: {fpath}")
-                      with open(fpath, 'w', encoding='utf-8') as f:
+                      with open(fpath, "w", encoding="utf-8") as f:
                           f.writelines(out_lines)
-
-          with open(flag_file, "w") as f:
-              f.write("done")
           EOF
-          sed -i 's|apktool -JXmx|python3 /tmp/fix_smali_labels.py out/target/b2q/apktool \&\& apktool -JXmx|g' scripts/apktool.sh
+          python3 -m py_compile /tmp/fix_smali_labels.py
+          sed -i -E 's|(apktool -JXmx[^ ]+ b )|python3 /tmp/fix_smali_labels.py out/target/b2q/apktool \&\& \1|g' scripts/apktool.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -208,7 +209,7 @@ jobs:
         uses: nick-fields/retry@v4
         with:
           timeout_minutes: 45
-          max_attempts: 2
+          max_attempts: 3
           retry_on: error
           command: ./scripts/download_fw.sh
 
