@@ -48,6 +48,8 @@ jobs:
             echo 'NO_CHANGES=true' >> "$GITHUB_ENV"
             exit 0
           fi
+          git checkout origin/sixteen -- .github/workflows/
+          git commit --amend --no-edit || true
           git push --force-with-lease origin "$SYNC_BRANCH"
           echo "SYNC_BRANCH=$SYNC_BRANCH" >> "$GITHUB_ENV"
 
