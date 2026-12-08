@@ -188,7 +188,7 @@ jobs:
                       out_lines.extend(method_lines)
 
                   if file_changed:
-                      print(f"[SmaliFix] Fixed duplicate labels in: {fpath}")
+                      print(f"[SmaliFix] Fixed duplicate labels in: {fpath}", flush=True)
                       tmp_path = fpath + ".tmp"
                       with open(tmp_path, "w", encoding="utf-8") as f:
                           f.writelines(out_lines)
@@ -196,7 +196,7 @@ jobs:
           EOF
           python3 -m py_compile /tmp/fix_smali_labels.py
 
-          sudo tee /usr/local/bin/apktool > /dev/null << 'EOF'
+          sudo tee /usr/local/bin/apktool-wrapper > /dev/null << 'EOF'
           #!/usr/bin/env bash
           IS_BUILD=0
           TARGET_DIR=""
@@ -216,7 +216,9 @@ jobs:
           REAL_APKTOOL="${TOOLS_DIR:-/home/runner/work/UN1CA-b2q/UN1CA-b2q/out/tools}/bin/apktool"
           exec "$REAL_APKTOOL" "$@"
           EOF
-          sudo chmod +x /usr/local/bin/apktool
+          sudo chmod +x /usr/local/bin/apktool-wrapper
+          sed -i 's|\bapktool -JXmx|/usr/local/bin/apktool-wrapper -JXmx|g' scripts/apktool.sh
+          grep -n "apktool-wrapper" scripts/apktool.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
