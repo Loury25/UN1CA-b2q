@@ -89,6 +89,8 @@ jobs:
           root_dir = sys.argv[1]
           label_def_re = re.compile(r'^(\s*)(:[A-Za-z0-9_$-]+)\s*$')
           any_unica_re = re.compile(r'(:[A-Za-z0-9_$-]+?)_unica\d+(?![A-Za-z0-9_$-])')
+          branch_re = re.compile(r'^(\s*)(?:if-[a-z]+|goto(?:/16|/32)?)\b.*?(:[A-Za-z0-9_$-]+)\s*$')
+          catch_re = re.compile(r'^\s*\.catch(?:all)?\b.*\{(:[A-Za-z0-9_$-]+)\s*\.\.\s*(:[A-Za-z0-9_$-]+)\}\s*(:[A-Za-z0-9_$-]+)\s*$')
 
           def fix_method(mlines):
               counts = {}
@@ -98,42 +100,43 @@ jobs:
                       lbl = m.group(2)
                       counts[lbl] = counts.get(lbl, 0) + 1
               dups = [k for k, v in counts.items() if v > 1]
-              if not dups:
-                  return mlines, False
-
+              changed = False
               result = list(mlines)
-              for lbl in dups:
-                  k = counts[lbl]
-                  segments = []
-                  cur = []
-                  for line in result:
-                      cur.append(line)
-                      m = label_def_re.match(line)
-                      if m and m.group(2) == lbl:
-                          segments.append(cur)
-                          cur = []
-                  segments.append(cur)
 
-                  pat = re.compile(r'(?<![A-Za-z0-9_$-])' + re.escape(lbl) + r'(?![A-Za-z0-9_$-])')
-                  new_result = []
-                  in_switch_data = False
-                  for idx, seg in enumerate(segments):
-                      clamped = min(idx, k - 1)
-                      target_lbl = lbl if clamped == 0 else f"{lbl}_unica{clamped}"
-                      for seg_line in seg:
-                          s = seg_line.lstrip()
-                          if s.startswith(('.packed-switch', '.sparse-switch')):
-                              in_switch_data = True
-                          elif s.startswith(('.end packed-switch', '.end sparse-switch')):
-                              in_switch_data = False
+              if dups:
+                  changed = True
+                  for lbl in dups:
+                      k = counts[lbl]
+                      segments = []
+                      cur = []
+                      for line in result:
+                          cur.append(line)
+                          m = label_def_re.match(line)
+                          if m and m.group(2) == lbl:
+                              segments.append(cur)
+                              cur = []
+                      segments.append(cur)
 
-                          if in_switch_data:
-                              new_result.append(seg_line)
-                          elif target_lbl != lbl:
-                              new_result.append(pat.sub(target_lbl, seg_line))
-                          else:
-                              new_result.append(seg_line)
-                  result = new_result
+                      pat = re.compile(r'(?<![A-Za-z0-9_$-])' + re.escape(lbl) + r'(?![A-Za-z0-9_$-])')
+                      new_result = []
+                      in_switch_data = False
+                      for idx, seg in enumerate(segments):
+                          clamped = min(idx, k - 1)
+                          target_lbl = lbl if clamped == 0 else f"{lbl}_unica{clamped}"
+                          for seg_line in seg:
+                              s = seg_line.lstrip()
+                              if s.startswith(('.packed-switch', '.sparse-switch')):
+                                  in_switch_data = True
+                              elif s.startswith(('.end packed-switch', '.end sparse-switch')):
+                                  in_switch_data = False
+
+                              if in_switch_data:
+                                  new_result.append(seg_line)
+                              elif target_lbl != lbl:
+                                  new_result.append(pat.sub(target_lbl, seg_line))
+                              else:
+                                  new_result.append(seg_line)
+                      result = new_result
 
               defined = set()
               for line in result:
@@ -148,10 +151,29 @@ jobs:
                           full_lbl = match.group(0)
                           base_lbl = match.group(1)
                           return full_lbl if full_lbl in defined else base_lbl
-                      line = any_unica_re.sub(repl, line)
-                  verified_result.append(line)
+                      new_l = any_unica_re.sub(repl, line)
+                      if new_l != line:
+                          changed = True
+                      line = new_l
 
-              return verified_result, True
+                  cm = catch_re.match(line)
+                  if cm:
+                      l1, l2, l3 = cm.group(1), cm.group(2), cm.group(3)
+                      if l1 not in defined or l2 not in defined or l3 not in defined:
+                          changed = True
+                          verified_result.append("    # [SmaliFix] Removed unplaced catch: " + line.lstrip())
+                          continue
+
+                  verified_result.append(line)
+                  bm = branch_re.match(line)
+                  if bm and '"' not in line:
+                      indent, target = bm.group(1), bm.group(2)
+                      if target not in defined:
+                          changed = True
+                          defined.add(target)
+                          verified_result.append(f"{indent}{target}\n")
+
+              return verified_result, changed
 
           for dirpath, _, filenames in os.walk(root_dir):
               for fname in filenames:
@@ -188,7 +210,7 @@ jobs:
                       out_lines.extend(method_lines)
 
                   if file_changed:
-                      print(f"[SmaliFix] Fixed duplicate labels in: {fpath}", flush=True)
+                      print(f"[SmaliFix] Repaired labels in: {fpath}", flush=True)
                       tmp_path = fpath + ".tmp"
                       with open(tmp_path, "w", encoding="utf-8") as f:
                           f.writelines(out_lines)
@@ -218,7 +240,6 @@ jobs:
           EOF
           sudo chmod +x /usr/local/bin/apktool-wrapper
           sed -i 's|\bapktool -JXmx|/usr/local/bin/apktool-wrapper -JXmx|g' scripts/apktool.sh
-          grep -n "apktool-wrapper" scripts/apktool.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
