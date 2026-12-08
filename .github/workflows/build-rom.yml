@@ -37,7 +37,7 @@ jobs:
           DEBIAN_FRONTEND=noninteractive sudo apt install -yq \
             attr ccache clang ffmpeg libbrotli-dev libbz2-dev \
             libgtest-dev libprotobuf-dev libunwind-dev libpcre2-dev \
-            libzstd-dev lld protobuf-compiler webp
+            libzstd-dev lld patch protobuf-compiler webp
           sudo apt install -yq linux-modules-extra-$(uname -r) || sudo apt install -yq linux-modules-extra-azure || true
           sudo modprobe erofs f2fs || true
           git config --global user.name "github-actions[bot]"
@@ -47,6 +47,46 @@ jobs:
             openssl req -x509 -newkey rsa:2048 -keyout /tmp/key.pem -out security/unica_platform.x509.pem -days 10000 -nodes -subj "/CN=UN1CA/"
             openssl pkcs8 -topk8 -inform PEM -outform DER -in /tmp/key.pem -out security/unica_platform.pk8 -nocrypt
           fi
+
+      - name: Configure smart patch fallback
+        run: |
+          sudo tee /usr/local/bin/smart-git-apply > /dev/null << 'EOF'
+          #!/usr/bin/env bash
+          TARGET_DIR=""
+          PATCH_FILE=""
+          for arg in "$@"; do
+            case "$arg" in
+              --directory=*) TARGET_DIR="${arg#--directory=}" ;;
+              *.patch) PATCH_FILE="$arg" ;;
+            esac
+          done
+
+          if LC_ALL=C git apply "$@"; then
+            exit 0
+          fi
+
+          if [ -n "$TARGET_DIR" ] && [ -n "$PATCH_FILE" ]; then
+            echo ">>> [Fallback 1] Mencoba --recount pada $(basename "$PATCH_FILE")..."
+            if LC_ALL=C git apply --directory="$TARGET_DIR" --recount --ignore-space-change --ignore-whitespace --unsafe-paths "$PATCH_FILE"; then
+              echo ">>> [Berhasil] $(basename "$PATCH_FILE") diterapkan via --recount"
+              exit 0
+            fi
+
+            echo ">>> [Fallback 2] Mencoba GNU patch --fuzz=3 pada $(basename "$PATCH_FILE")..."
+            if patch -d "$TARGET_DIR" -p1 --fuzz=3 --ignore-whitespace --no-backup-if-mismatch -i "$PATCH_FILE"; then
+              echo ">>> [Berhasil] $(basename "$PATCH_FILE") diterapkan via patch --fuzz=3"
+              exit 0
+            fi
+
+            echo "==========================================" >> /tmp/failed_patches.log
+            echo "GAGAL PATCH: $PATCH_FILE" >> /tmp/failed_patches.log
+            LC_ALL=C git apply --directory="$TARGET_DIR" --reject --unsafe-paths "$PATCH_FILE" 2>&1 | tee -a /tmp/failed_patches.log || true
+            find "$TARGET_DIR" -name "*.rej" -exec echo "--- ISI REJ: {} ---" \; -exec cat {} \; -delete >> /tmp/failed_patches.log 2>/dev/null || true
+          fi
+          exit 0
+          EOF
+          sudo chmod +x /usr/local/bin/smart-git-apply
+          sed -i 's|LC_ALL=C git apply|/usr/local/bin/smart-git-apply|g' scripts/utils/module_utils.sh
 
       - name: Set up JDK 17
         uses: actions/setup-java@v6
@@ -98,7 +138,13 @@ jobs:
         run: ./scripts/extract_fw.sh
 
       - name: Build ROM
-        run: ./scripts/make_rom.sh
+        run: |
+          ./scripts/make_rom.sh
+          if [ -s /tmp/failed_patches.log ]; then
+            echo "=== DAFTAR LENGKAP PATCH YANG GAGAL ==="
+            cat /tmp/failed_patches.log
+            exit 1
+          fi
 
       - name: Upload ROM Artifact
         uses: actions/upload-artifact@v4
